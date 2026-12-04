@@ -134,6 +134,7 @@ def hero_bg(path, th):
     return HERO[path]
 def cover_frame(sp, th, bg, t):
     if sp.get('hero'): return hero_cover(sp, th, t)
+    t = max(t, 9)  # 첫 프레임부터 완성된 표지(인스타 썸네일용)
     im = bg.convert('RGBA'); d = ImageDraw.Draw(im)
     header(im, th, 0, 0)
     a = ease(t / .35)
