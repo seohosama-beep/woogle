@@ -1,123 +1,203 @@
-# KANG AI 카드뉴스 릴스 생성기 — python3 aicard.py spec.json
-# spec: name, seed, key, title{top, l1, l2}, icon, items[{icon, t, d}], cta
-import json, sys, os, subprocess, numpy as np
+# KANG AI 카드뉴스 릴스 v2 — python3 aicard.py spec.json
+# spec: name, seed, key, title{top, l1, l2}, icon, items[{icon, t, d}], cta, out, (theme: cream|midnight|paper, 없으면 seed로 자동)
+import json, sys, os, subprocess, wave, numpy as np
 from PIL import Image, ImageDraw, ImageFont
-sys.path.insert(0, os.path.dirname(__file__))
-from music2 import music, SR
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from music3 import music, SR
 
 W, H, FPS = 1080, 1920, 30
-BG = (243, 238, 228); INK = (20, 20, 22); SUB = (90, 88, 84)
-HL = (255, 214, 64); ACC = (40, 92, 255); TILE = (255, 255, 255)
 BLK = '/usr/share/fonts/opentype/noto/NotoSansCJK-Black.ttc'
 BLD = '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'
-def F(sz, black=True): return ImageFont.truetype(BLK if black else BLD, sz, index=1)
+_fc = {}
+def F(sz, w='black'):
+    k = (sz, w)
+    if k not in _fc: _fc[k] = ImageFont.truetype(BLK if w == 'black' else BLD, sz, index=1)
+    return _fc[k]
 
+THEMES = {
+    'cream':    dict(bg=(244, 239, 229), bg2=(233, 226, 211), ink=(18, 18, 20), sub=(92, 88, 82), hl=(255, 210, 60), acc=(38, 88, 255), chip=(18, 18, 20), chipt=(255, 255, 255), tile=(255, 255, 255), line=(222, 216, 204)),
+    'midnight': dict(bg=(13, 17, 31), bg2=(28, 34, 62), ink=(245, 246, 250), sub=(165, 172, 194), hl=(118, 86, 255), acc=(70, 226, 178), chip=(245, 246, 250), chipt=(13, 17, 31), tile=(30, 37, 66), line=(52, 60, 96)),
+    'paper':    dict(bg=(250, 250, 248), bg2=(236, 238, 242), ink=(14, 14, 16), sub=(104, 106, 112), hl=(255, 196, 170), acc=(255, 92, 60), chip=(14, 14, 16), chipt=(255, 255, 255), tile=(255, 255, 255), line=(224, 226, 232)),
+}
+
+def ease(x): x = max(0, min(1, x)); return 1 - (1 - x) ** 3
 def tw(d, s, f): b = d.textbbox((0, 0), s, font=f); return b[2] - b[0]
-def fit(d, s, sz, maxw, black=True):
-    while sz > 30 and tw(d, s, F(sz, black)) > maxw: sz -= 4
-    return F(sz, black)
-def center(d, s, y, f, col):
-    d.text(((W - tw(d, s, f)) / 2, y), s, font=f, fill=col)
 
-def pill(im, y=250):
-    d = ImageDraw.Draw(im); f = F(40); s = 'KANG AI'
-    w = tw(d, s, f) + 120; x = (W - w) // 2
-    d.rounded_rectangle([x, y, x + w, y + 76], 38, fill=INK)
-    d.ellipse([x + 12, y + 10, x + 68, y + 66], fill=ACC)
-    d.text((x + 25, y + 10), 'K', font=F(36), fill=(255, 255, 255))
-    d.text((x + 82, y + 10), s, font=f, fill=(255, 255, 255))
+def wrap(d, s, f, maxw):
+    words, lines, cur = s.split(' '), [], ''
+    for w in words:
+        t = (cur + ' ' + w).strip()
+        if tw(d, t, f) <= maxw: cur = t
+        else:
+            if cur: lines.append(cur)
+            cur = w
+    if cur: lines.append(cur)
+    return lines
 
-def icon(im, kind, cx, cy, r=110):
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle([cx - r - 6, cy - r - 2, cx + r + 6, cy + r + 10], 52, fill=(220, 214, 200))
-    d.rounded_rectangle([cx - r, cy - r, cx + r, cy + r], 48, fill=TILE)
-    k = r * .55
+def fit_lines(d, s, sz, maxw, maxl, w='black'):
+    while sz > 40:
+        ls = wrap(d, s, F(sz, w), maxw)
+        if len(ls) <= maxl and all(tw(d, l, F(sz, w)) <= maxw for l in ls): return ls, F(sz, w)
+        sz -= 4
+    return wrap(d, s, F(sz, w), maxw), F(sz, w)
+
+def background(th, seed):
+    rng = np.random.default_rng(seed)
+    y = np.linspace(0, 1, H)[:, None, None]
+    a = np.array(th['bg'], float)[None, None, :]; b = np.array(th['bg2'], float)[None, None, :]
+    g = np.repeat(a * (1 - y * .9) + b * (y * .9), W, axis=1)
+    yy, xx = np.mgrid[0:H, 0:W]
+    cx, cy = rng.uniform(.2, .8) * W, rng.uniform(.15, .45) * H
+    glow = np.exp(-(((xx - cx) ** 2 + (yy - cy) ** 2) / (2 * (W * .45) ** 2)))[..., None]
+    g = g + glow * (np.array(th['hl'], float) - g) * .10
+    g = g + rng.normal(0, 3.0, g.shape)
+    return Image.fromarray(np.clip(g, 0, 255).astype(np.uint8))
+
+def icon(d, kind, cx, cy, r, th):
+    acc = th['acc']; k = r * .55; fg = th['tile'] if th['tile'] != (255, 255, 255) else (255, 255, 255)
+    fg = (255, 255, 255) if th is not THEMES['midnight'] else th['tile']
+    d.rounded_rectangle([cx - r, cy - r + 6, cx + r, cy + r + 6], int(r * .42), fill=th['line'])
+    d.rounded_rectangle([cx - r, cy - r, cx + r, cy + r], int(r * .42), fill=th['tile'])
     if kind == 'bolt':
-        d.polygon([(cx + .15*k, cy - k), (cx - .6*k, cy + .15*k), (cx - .05*k, cy + .15*k), (cx - .2*k, cy + k), (cx + .6*k, cy - .2*k), (cx + .05*k, cy - .2*k)], fill=ACC)
+        d.polygon([(cx + .15*k, cy - k), (cx - .6*k, cy + .15*k), (cx - .05*k, cy + .15*k), (cx - .2*k, cy + k), (cx + .6*k, cy - .2*k), (cx + .05*k, cy - .2*k)], fill=acc)
     elif kind == 'chart':
         for i, h in enumerate([.5, .9, 1.4, 2.0]):
-            x = cx - k + i * .55 * k; d.rounded_rectangle([x, cy + k - h * k * .9, x + .38 * k, cy + k], 6, fill=ACC if i == 3 else (150, 175, 255))
+            x = cx - k + i * .55 * k; d.rounded_rectangle([x, cy + k - h*k*.9, x + .38*k, cy + k], 6, fill=acc)
     elif kind == 'mail':
-        d.rounded_rectangle([cx - k, cy - .65*k, cx + k, cy + .65*k], 14, fill=ACC)
-        d.line([(cx - k + 10, cy - .55*k), (cx, cy + .1*k), (cx + k - 10, cy - .55*k)], fill=(255, 255, 255), width=12)
+        d.rounded_rectangle([cx - k, cy - .65*k, cx + k, cy + .65*k], 12, fill=acc)
+        d.line([(cx - k + 10, cy - .55*k), (cx, cy + .1*k), (cx + k - 10, cy - .55*k)], fill=fg, width=10)
     elif kind == 'doc':
-        d.rounded_rectangle([cx - .7*k, cy - k, cx + .7*k, cy + k], 16, fill=ACC)
-        for i in range(4): d.rounded_rectangle([cx - .45*k, cy - .55*k + i*.35*k, cx + (.45 if i < 3 else .1)*k, cy - .43*k + i*.35*k], 5, fill=(255, 255, 255))
+        d.rounded_rectangle([cx - .7*k, cy - k, cx + .7*k, cy + k], 14, fill=acc)
+        for i in range(4): d.rounded_rectangle([cx - .45*k, cy - .55*k + i*.35*k, cx + (.45 if i < 3 else .1)*k, cy - .43*k + i*.35*k], 4, fill=fg)
     elif kind == 'clock':
-        d.ellipse([cx - k, cy - k, cx + k, cy + k], fill=ACC)
-        d.line([(cx, cy), (cx, cy - .6*k)], fill=(255, 255, 255), width=14); d.line([(cx, cy), (cx + .45*k, cy + .2*k)], fill=(255, 255, 255), width=14)
+        d.ellipse([cx - k, cy - k, cx + k, cy + k], fill=acc)
+        d.line([(cx, cy), (cx, cy - .6*k)], fill=fg, width=11); d.line([(cx, cy), (cx + .45*k, cy + .2*k)], fill=fg, width=11)
     elif kind == 'robot':
-        d.rounded_rectangle([cx - .85*k, cy - .55*k, cx + .85*k, cy + .85*k], 30, fill=ACC)
-        d.line([(cx, cy - .55*k), (cx, cy - k)], fill=ACC, width=10); d.ellipse([cx - 14, cy - k - 14, cx + 14, cy - k + 14], fill=HL)
-        for sx in (-1, 1): d.ellipse([cx + sx*.4*k - 18, cy - .05*k - 18, cx + sx*.4*k + 18, cy - .05*k + 18], fill=(255, 255, 255))
-        d.rounded_rectangle([cx - .35*k, cy + .4*k, cx + .35*k, cy + .55*k], 6, fill=(255, 255, 255))
-    else:  # spark
-        for a in range(8):
-            t = a * np.pi / 4; L = k if a % 2 == 0 else .6 * k
-            d.line([(cx, cy), (cx + L*np.cos(t), cy + L*np.sin(t))], fill=ACC, width=18)
+        d.rounded_rectangle([cx - .85*k, cy - .55*k, cx + .85*k, cy + .85*k], 26, fill=acc)
+        d.line([(cx, cy - .55*k), (cx, cy - k)], fill=acc, width=9); d.ellipse([cx - 12, cy - k - 12, cx + 12, cy - k + 12], fill=th['hl'])
+        for sx in (-1, 1): d.ellipse([cx + sx*.4*k - 15, cy - .05*k - 15, cx + sx*.4*k + 15, cy - .05*k + 15], fill=fg)
+        d.rounded_rectangle([cx - .35*k, cy + .4*k, cx + .35*k, cy + .55*k], 5, fill=fg)
+    else:
+        for a_ in range(8):
+            t = a_ * np.pi / 4; L = k if a_ % 2 == 0 else .6*k
+            d.line([(cx, cy), (cx + L*np.cos(t), cy + L*np.sin(t))], fill=acc, width=14)
 
-def hl_text(d, s, y, f):
-    w = tw(d, s, f); x = (W - w) / 2; b = d.textbbox((x, y), s, font=f)
-    d.rectangle([x - 8, b[3] - 30, x + w + 8, b[3] + 4], fill=HL); d.text((x, y), s, font=f, fill=INK)
+def layer_text(base, xy, s, f, col, alpha, dy=0):
+    if alpha <= 0: return
+    lay = Image.new('RGBA', base.size, (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
+    d.text((xy[0], xy[1] + dy), s, font=f, fill=tuple(col) + (int(255 * alpha),))
+    base.alpha_composite(lay)
 
-def cover(sp):
-    im = Image.new('RGB', (W, H), BG); d = ImageDraw.Draw(im); pill(im)
-    icon(im, sp.get('icon', 'bolt'), W // 2, 520)
-    t = sp['title']
-    hl_text(d, t['top'], 720, fit(d, t['top'], 78, 960))
-    center(d, t['l1'], 840, fit(d, t['l1'], 150, 1000), INK)
-    center(d, t['l2'], 1020, fit(d, t['l2'], 150, 1000), INK)
-    center(d, '끝까지 보고 저장하세요 ↓', 1300, F(46, False), SUB)
+def header(im, th, page, total):
+    d = ImageDraw.Draw(im); f = F(34)
+    s = 'KANG AI'; w = tw(d, s, f) + 96; x, y = 72, 150
+    d.rounded_rectangle([x, y, x + w, y + 64], 32, fill=th['chip'])
+    d.ellipse([x + 10, y + 10, x + 54, y + 54], fill=th['acc'])
+    d.text((x + 21, y + 8), 'K', font=F(30), fill=(255, 255, 255))
+    d.text((x + 66, y + 9), s, font=f, fill=th['chipt'])
+    if page:
+        ps = f'{page} / {total}'; pf = F(34, 'bold')
+        d.text((W - 72 - tw(d, ps, pf), y + 12), ps, font=pf, fill=th['sub'])
+        d.rounded_rectangle([72, 250, W - 72, 258], 4, fill=th['line'])
+        d.rounded_rectangle([72, 250, 72 + (W - 144) * page / total, 258], 4, fill=th['acc'])
+
+def hl_bar(im, th, x, y, w, h, p):
+    if p <= 0: return
+    ImageDraw.Draw(im).rectangle([x - 10, y, x - 10 + (w + 20) * ease(p), y + h], fill=th['hl'])
+
+def cover_frame(sp, th, bg, t):
+    im = bg.convert('RGBA'); d = ImageDraw.Draw(im)
+    header(im, th, 0, 0)
+    a = ease(t / .35)
+    icon(d, sp.get('icon', 'bolt'), W // 2, int(540 - 30 * (1 - a)), 105, th)
+    top = sp['title']['top']; ft = F(58)
+    while tw(d, top, ft) > 940: ft = F(ft.size - 4)
+    tx = (W - tw(d, top, ft)) / 2; ty = 740
+    b = d.textbbox((tx, ty), top, font=ft)
+    hl_bar(im, th, tx, b[3] - 24, tw(d, top, ft), 28, (t - .25) / .4)
+    layer_text(im, (tx, ty), top, ft, th['ink'], ease((t - .1) / .3))
+    ls = [x for x in (sp['title']['l1'], sp['title']['l2']) if x]
+    sz = 150
+    while sz > 60 and max(tw(d, l, F(sz)) for l in ls) > 960: sz -= 4
+    fb = F(sz)
+    y = 860
+    for i, l in enumerate(ls):
+        p = ease((t - .3 - i * .16) / .35)
+        layer_text(im, ((W - tw(d, l, fb)) / 2, y), l, fb, th['ink'], p, dy=int(40 * (1 - p)))
+        y += int(fb.size * 1.22)
+    s = '끝까지 보고 저장해 두세요'; fs = F(42, 'bold')
+    layer_text(im, ((W - tw(d, s, fs)) / 2, max(y + 70, 1340)), s, fs, th['sub'], ease((t - 1.0) / .4))
     return im
 
-def item(sp, i, it):
-    im = Image.new('RGB', (W, H), BG); d = ImageDraw.Draw(im); pill(im)
+def item_frame(sp, th, bg, i, it, t):
     n = len(sp['items'])
-    for j in range(n):  # progress dots
-        x = W / 2 - (n - 1) * 30 + j * 60; c = ACC if j == i else (205, 198, 184)
-        d.ellipse([x - 12, 380, x + 12, 404], fill=c)
-    d.ellipse([W/2 - 80, 470, W/2 + 80, 630], fill=INK)
-    center(d, str(i + 1), 478, F(110), HL)
-    icon(im, it.get('icon', 'spark'), W // 2, 820, 95)
-    hl_text(d, it['t'], 990, fit(d, it['t'], 92, 980))
-    y = 1150
-    for line in it['d'].split('\n'):
-        center(d, line, y, fit(d, line, 58, 960, False), SUB); y += 86
+    im = bg.convert('RGBA'); d = ImageDraw.Draw(im)
+    header(im, th, i + 1, n)
+    p0 = ease(t / .3)
+    layer_text(im, (60, 300), f'{i + 1:02d}', F(250), th['acc'], p0, dy=int(30 * (1 - p0)))
+    icon(d, it.get('icon', 'spark'), W - 72 - 85, 470, 85, th)
+    ls, ft = fit_lines(d, it['t'], 104, 936, 2)
+    y = 700
+    for k, l in enumerate(ls):
+        p = ease((t - .15 - k * .12) / .3)
+        b = d.textbbox((72, y), l, font=ft)
+        if k == len(ls) - 1: hl_bar(im, th, 72, b[3] - 26, tw(d, l, ft), 30, (t - .45) / .35)
+        layer_text(im, (72, y), l, ft, th['ink'], p, dy=int(30 * (1 - p)))
+        y += int(ft.size * 1.25)
+    y += 40
+    d.rounded_rectangle([72, y, 180, y + 6], 3, fill=th['ink']); y += 56
+    fd = F(54, 'bold'); n_line = 0
+    for l in it['d'].split('\n'):
+        for w_ in wrap(d, l, fd, 936):
+            p = ease((t - .7 - n_line * .18) / .35)
+            layer_text(im, (72, y), w_, fd, th['sub'], p, dy=int(20 * (1 - p)))
+            y += 84; n_line += 1
     return im
 
-def outro(sp):
-    im = Image.new('RGB', (W, H), BG); d = ImageDraw.Draw(im); pill(im)
-    icon(im, 'robot', W // 2, 560)
-    hl_text(d, sp.get('cta', '저장하고 하나씩 따라 해보세요'), 780, F(70))
-    center(d, '팔로우하면', 940, F(110), INK)
-    center(d, '매일 AI 꿀팁 도착', 1090, F(110), INK)
-    center(d, '@kangdalcom', 1320, F(56, False), ACC)
+def outro_frame(sp, th, bg, t):
+    im = bg.convert('RGBA'); d = ImageDraw.Draw(im)
+    header(im, th, 0, 0)
+    p = ease(t / .35)
+    icon(d, 'robot', W // 2, int(580 - 30 * (1 - p)), 105, th)
+    cta = sp.get('cta', '저장하고 하나씩 따라 해보세요'); fc = F(56)
+    while tw(d, cta, fc) > 940: fc = F(fc.size - 4)
+    cx = (W - tw(d, cta, fc)) / 2; b = d.textbbox((cx, 780), cta, font=fc)
+    hl_bar(im, th, cx, b[3] - 24, tw(d, cta, fc), 28, (t - .2) / .4)
+    layer_text(im, (cx, 780), cta, fc, th['ink'], ease((t - .1) / .3))
+    fb = F(120)
+    for k, l in enumerate(['팔로우하면', '매일 AI 꿀팁']):
+        q = ease((t - .35 - k * .15) / .35)
+        layer_text(im, ((W - tw(d, l, fb)) / 2, 920 + k * 150), l, fb, th['ink'], q, dy=int(30 * (1 - q)))
+    s = '@kangdalcom'; fs = F(50, 'bold')
+    layer_text(im, ((W - tw(d, s, fs)) / 2, 1290), s, fs, th['acc'], ease((t - .8) / .3))
     return im
 
 def render(sp):
-    name = sp['name']; os.makedirs('/tmp/ac_' + name, exist_ok=True); fd = '/tmp/ac_' + name
-    scenes = [(cover(sp), 2.4)] + [(item(sp, i, it), 2.6) for i, it in enumerate(sp['items'])] + [(outro(sp), 2.2)]
-    total = sum(s for _, s in scenes); k = 0
-    for idx, (im, dur) in enumerate(scenes):
-        nf = int(dur * FPS)
-        for f in range(nf):
-            p = f / nf; z = 1 + 0.03 * p
-            fr = im.resize((int(W*z), int(H*z)), Image.LANCZOS)
-            ox = (fr.width - W) // 2; oy = (fr.height - H) // 2; fr = fr.crop((ox, oy, ox + W, oy + H))
-            if idx > 0 and f < 6:  # slide-in
-                sh = int(W * (1 - f / 6) ** 2); base = prev.copy(); base.paste(fr.crop((0, 0, W - sh, H)), (sh, 0)); fr = base
-            fr.save(f'{fd}/{k:05d}.png'); k += 1
-        prev = im
-    a = music(total, sp.get('seed', 1), sp.get('key', 0)); a = a[:int(total * SR)]
-    a = a / (np.abs(a).max() + 1e-9) * .7
-    fade = int(.6 * SR); a[-fade:] *= np.linspace(1, 0, fade)
-    import wave
-    with wave.open(f'{fd}/a.wav', 'w') as w:
+    name = sp['name']; seed = sp.get('seed', 1)
+    th = THEMES[sp.get('theme') or ['cream', 'midnight', 'paper'][seed % 3]]
+    bg = background(th, seed)
+    scenes = [('c', None, 2.4)] + [('i', k, 3.2) for k in range(len(sp['items']))] + [('o', None, 2.2)]
+    total = sum(s[2] for s in scenes)
+    out = sp.get('out', f'{name}.mp4'); tmp = f'/tmp/ac2_{name}'; os.makedirs(tmp, exist_ok=True)
+    a = music(total, seed, sp.get('key', 0)); a = a / (np.abs(a).max() + 1e-9) * .6
+    fo = int(.8 * SR); a[-fo:] *= np.linspace(1, 0, fo)
+    with wave.open(f'{tmp}/a.wav', 'w') as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR); w.writeframes((a * 32767).astype(np.int16).tobytes())
-    out = sp.get('out', f'{name}.mp4')
-    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-framerate', str(FPS), '-i', f'{fd}/%05d.png', '-i', f'{fd}/a.wav',
-                    '-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '256k', '-shortest', out], check=True)
-    cover(sp).save(out.replace('.mp4', '_cover.jpg'), quality=92)
+    ff = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-r', str(FPS), '-i', '-',
+                           '-i', f'{tmp}/a.wav', '-c:v', 'libx264', '-preset', 'slow', '-crf', '17', '-pix_fmt', 'yuv420p',
+                           '-c:a', 'aac', '-b:a', '256k', '-shortest', '-movflags', '+faststart', out], stdin=subprocess.PIPE)
+    prev = None
+    for kind, idx, dur in scenes:
+        nf = int(dur * FPS); last = None
+        for f in range(nf):
+            t = f / FPS
+            fr = cover_frame(sp, th, bg, t) if kind == 'c' else outro_frame(sp, th, bg, t) if kind == 'o' else item_frame(sp, th, bg, idx, sp['items'][idx], t)
+            fr = fr.convert('RGB')
+            if prev is not None and f < 6: fr = Image.blend(prev, fr, ease((f + 1) / 6))
+            ff.stdin.write(fr.tobytes()); last = fr
+        prev = last
+    ff.stdin.close(); ff.wait()
+    cover_frame(sp, th, bg, 3.0).convert('RGB').save(out.replace('.mp4', '_cover.jpg'), quality=92)
     return out
 
 if __name__ == '__main__':
