@@ -1,5 +1,6 @@
 # KANG AI 카드뉴스 릴스 v2 — python3 aicard.py spec.json
-# spec: name, seed, key, title{top, l1, l2}, icon, items[{icon, t, d}], cta, out, (theme: cream|midnight|paper, 없으면 seed로 자동)
+# spec: name, seed, key, title{top, l1, l2}, icon, items[{icon, t, d}], cta, out
+# 2026-12-13 스타일02 '노트 카드'(크림 격자 바탕 + 차콜 제목 카드 + 골드 포인트 + 아래 자막 띠 + 고양이)가 기본. theme 값과 상관없이 이 레이아웃으로 그린다(옛 레이아웃은 spec에 "legacy": true).
 import json, sys, os, subprocess, wave, numpy as np
 from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,6 +19,7 @@ THEMES = {
     'cream':    dict(bg=(244, 239, 229), bg2=(233, 226, 211), ink=(18, 18, 20), sub=(92, 88, 82), hl=(255, 210, 60), acc=(38, 88, 255), chip=(18, 18, 20), chipt=(255, 255, 255), tile=(255, 255, 255), line=(222, 216, 204)),
     'midnight': dict(bg=(13, 17, 31), bg2=(28, 34, 62), ink=(245, 246, 250), sub=(165, 172, 194), hl=(118, 86, 255), acc=(70, 226, 178), chip=(245, 246, 250), chipt=(13, 17, 31), tile=(30, 37, 66), line=(52, 60, 96)),
     'bar':      dict(bg=(16, 12, 10), bg2=(40, 29, 22), ink=(250, 240, 222), sub=(200, 182, 154), hl=(196, 120, 40), acc=(244, 180, 84), chip=(250, 240, 222), chipt=(16, 12, 10), tile=(46, 35, 28), line=(78, 60, 46)),
+    'note':     dict(bg=(236, 231, 220), bg2=(236, 231, 220), ink=(34, 31, 30), sub=(104, 96, 86), hl=(214, 168, 74), acc=(214, 168, 74), chip=(34, 31, 30), chipt=(236, 231, 220), tile=(250, 247, 240), line=(214, 207, 192)),
     'paper':    dict(bg=(250, 250, 248), bg2=(236, 238, 242), ink=(14, 14, 16), sub=(104, 106, 112), hl=(255, 196, 170), acc=(255, 92, 60), chip=(14, 14, 16), chipt=(255, 255, 255), tile=(255, 255, 255), line=(224, 226, 232)),
 }
 
@@ -221,14 +223,104 @@ def outro_frame(sp, th, bg, t):
     layer_text(im, ((W - tw(d, s, fs)) / 2, 1290), s, fs, th['acc'], ease((t - .8) / .3))
     return im
 
+# ───────── 스타일02 '노트 카드' ─────────
+CH, CRM, GOLD, GOLD2, BRN, DK = (34, 31, 30), (236, 231, 220), (214, 168, 74), (176, 134, 60), (112, 84, 66), (58, 48, 44)
+def note_bg():
+    im = Image.new('RGB', (W, H), CRM); d = ImageDraw.Draw(im)
+    for x in range(0, W, 54): d.line([(x, 0), (x, H)], fill=(227, 221, 208), width=2)
+    for y in range(0, H, 54): d.line([(0, y), (W, y)], fill=(227, 221, 208), width=2)
+    return im
+def note_card(im, small, lines, t, gold_last=True, done=False):
+    """위쪽 차콜 카드: 작은 줄 + 굵은 제목(마지막 줄 골드)"""
+    d = ImageDraw.Draw(im); p = 1 if done else ease(t / .3); dy = int(-36 * (1 - p))
+    x0, y0, x1, y1 = 70, 250 + dy, W - 70, 660 + dy
+    d.rounded_rectangle([x0, y0 + 12, x1, y1 + 12], 52, fill=(206, 199, 184))
+    d.rounded_rectangle([x0, y0, x1, y1], 52, fill=CH)
+    fs = F(40, 'bold')
+    while tw(d, small, fs) > 800: fs = F(fs.size - 2, 'bold')
+    d.text(((W - tw(d, small, fs)) / 2, y0 + 44), small, font=fs, fill=GOLD2)
+    lines = [l for l in lines if l]; sz = 112 if len(lines) > 1 else 128
+    while sz > 56 and max(tw(d, l, F(sz)) for l in lines) > 820: sz -= 4
+    f = F(sz); lh = int(sz * 1.2); y = y0 + 96 + (292 - 28 - lh * len(lines)) // 2
+    for k, l in enumerate(lines):
+        q = 1 if done else ease((t - .12 - k * .1) / .3)
+        col = GOLD if (gold_last and k == len(lines) - 1 and len(lines) > 1) else CRM
+        layer_text(im, ((W - tw(d, l, f)) / 2, y), l, f, col, q, dy=int(sz * .25 * (1 - q)))
+        y += lh
+def note_tile(d, x, y, col, p):
+    if p <= 0: return
+    y += int(24 * (1 - p)); w, h = 230, 136
+    d.rounded_rectangle([x, y + 8, x + w, y + h + 8], 26, fill=(214, 207, 192))
+    d.rounded_rectangle([x, y, x + w, y + h], 26, fill=(250, 247, 240))
+    d.rounded_rectangle([x + 22, y + 34, x + 90, y + 102], 14, fill=col)
+    d.rounded_rectangle([x + 108, y + 44, x + 206, y + 60], 8, fill=(206, 199, 184))
+    d.rounded_rectangle([x + 108, y + 78, x + 176, y + 94], 8, fill=(222, 216, 204))
+def note_center(im, th, kind, t, done=False):
+    d = ImageDraw.Draw(im)
+    cols = [BRN, GOLD, (226, 196, 128), DK]
+    for k, (x, y) in enumerate([(84, 760), (W - 84 - 230, 760), (84, 930), (W - 84 - 230, 930)]):
+        note_tile(d, x, y, cols[k], 1 if done else ease((t - .25 - k * .08) / .3))
+    p = 1 if done else ease((t - .1) / .35)
+    bob = 0 if done else int(6 * np.sin(t * 2.2))
+    icon(d, kind, W // 2, 915 + bob + int(30 * (1 - p)), int(150 * (.85 + .15 * p)), th)
+def note_band(im, text, y, t, done=False, size=66):
+    """아래 자막 띠: 차콜 띠 + 굵은 글자, 마지막 단어만 크림·나머지 골드"""
+    p = 1 if done else ease(t / .25)
+    if p <= 0 or not text: return
+    d = ImageDraw.Draw(im); f = F(size)
+    while tw(d, text, f) > 900 and f.size > 40: f = F(f.size - 2)
+    words = text.split(' '); wtot = tw(d, text, f); x = (W - wtot) / 2; h = int(f.size * 1.5)
+    lay = Image.new('RGBA', im.size, (0, 0, 0, 0)); ld = ImageDraw.Draw(lay); a = int(255 * p); yy = y + int(18 * (1 - p))
+    ld.rounded_rectangle([x - 30, yy, x + wtot + 30, yy + h], 14, fill=CH + (a,))
+    sp_w = tw(d, 'a a', f) - tw(d, 'aa', f)
+    for k, w_ in enumerate(words):
+        col = CRM if (k == len(words) - 1 and len(words) > 1) else GOLD
+        ld.text((x, yy + int(f.size * .02)), w_, font=f, fill=col + (a,)); x += tw(d, w_, f) + sp_w
+    im.alpha_composite(lay)
+def note_cat(im, here, t, done=False):
+    path = os.path.join(here, 'assets/cat_avatar.jpg')
+    if not os.path.exists(path): return
+    sz = 300; a, m = avatar(path, sz); p = 1 if done else ease((t - .2) / .35)
+    x, y = W - 70 - sz, 1330 + int(40 * (1 - p)) + (0 if done else int(5 * np.sin(t * 2.2 + 1)))
+    d = ImageDraw.Draw(im); d.ellipse([x - 12, y - 12, x + sz + 12, y + sz + 12], fill=CH)
+    im.paste(a, (x, y), m)
+def note_chip(im):
+    d = ImageDraw.Draw(im); f = F(32); s = 'KANG AI'; w = tw(d, s, f) + 52
+    d.rounded_rectangle([70, 160, 70 + w, 220], 30, fill=CH); d.text((96, 167), s, font=f, fill=CRM)
+def note_cover(sp, th, bg, here, t):
+    im = bg.convert('RGBA'); note_chip(im)
+    note_card(im, sp['title']['top'], [sp['title']['l1'], sp['title'].get('l2')], t, done=True)
+    note_center(im, th, sp.get('icon', 'bolt'), t, done=True)
+    note_band(im, '끝까지 보고 저장해 두세요', 1180, t, done=True, size=58); note_cat(im, here, t, done=True)
+    return im
+def note_item(sp, th, bg, here, i, it, t):
+    n = len(sp['items']); im = bg.convert('RGBA'); d = ImageDraw.Draw(im); note_chip(im)
+    ps = f'{i + 1} / {n}'; pf = F(34, 'bold'); d.text((W - 70 - tw(d, ps, pf), 172), ps, font=pf, fill=th['sub'])
+    ls, _ = fit_lines(d, it['t'], 104, 820, 2)
+    note_card(im, f'{i + 1:02d}', ls, t)
+    note_center(im, th, it.get('icon', 'spark'), t)
+    dl = [x for l in it['d'].split('\n') for x in [l.strip()] if x]
+    if dl:
+        seg = 2.9 / len(dl); k = min(len(dl) - 1, int(max(0, t - .3) / seg))
+        note_band(im, dl[k], 1180, t - .3 - k * seg)
+    note_cat(im, here, t)
+    return im
+def note_outro(sp, th, bg, here, t):
+    im = bg.convert('RGBA'); note_chip(im)
+    note_card(im, '@kangdalcom', ['팔로우하면', '매일 AI 꿀팁'], t)
+    note_center(im, th, 'robot', t)
+    note_band(im, sp.get('cta', '저장하고 하나씩 따라 해보세요'), 1180, t - .4, size=58); note_cat(im, here, t)
+    return im
+
 def render(sp):
     name = sp['name']; seed = sp.get('seed', 1)
-    th = dict(THEMES[sp.get('theme') or ['cream', 'midnight', 'paper'][seed % 3]])
+    note = not sp.get('legacy')
+    th = dict(THEMES['note'] if note else THEMES[sp.get('theme') or ['cream', 'midnight', 'paper'][seed % 3]])
     here = os.path.dirname(os.path.abspath(__file__))
-    if sp.get('theme') == 'bar':
+    if sp.get('theme') == 'bar' and not note:
         sp.setdefault('hero', os.path.join(here, 'assets/cat_hero.jpg')); th['avatar'] = os.path.join(here, 'assets/cat_avatar.jpg')
     if sp.get('hero') and not os.path.isabs(sp['hero']): sp['hero'] = os.path.join(here, sp['hero'])
-    bg = background(th, seed)
+    bg = note_bg() if note else background(th, seed)
     scenes = [('c', None, 2.4)] + [('i', k, 3.2) for k in range(len(sp['items']))] + [('o', None, 2.2)]
     total = sum(s[2] for s in scenes)
     out = sp.get('out', f'{name}.mp4'); tmp = f'/tmp/ac2_{name}'; os.makedirs(tmp, exist_ok=True)
@@ -244,13 +336,14 @@ def render(sp):
         nf = int(dur * FPS); last = None
         for f in range(nf):
             t = f / FPS
-            fr = cover_frame(sp, th, bg, t) if kind == 'c' else outro_frame(sp, th, bg, t) if kind == 'o' else item_frame(sp, th, bg, idx, sp['items'][idx], t)
+            if note: fr = note_cover(sp, th, bg, here, t) if kind == 'c' else note_outro(sp, th, bg, here, t) if kind == 'o' else note_item(sp, th, bg, here, idx, sp['items'][idx], t)
+            else: fr = cover_frame(sp, th, bg, t) if kind == 'c' else outro_frame(sp, th, bg, t) if kind == 'o' else item_frame(sp, th, bg, idx, sp['items'][idx], t)
             fr = fr.convert('RGB')
             if prev is not None and f < 6: fr = Image.blend(prev, fr, ease((f + 1) / 6))
             ff.stdin.write(fr.tobytes()); last = fr
         prev = last
     ff.stdin.close(); ff.wait()
-    cover_frame(sp, th, bg, 3.0).convert('RGB').save(out.replace('.mp4', '_cover.jpg'), quality=92)
+    (note_cover(sp, th, bg, here, 3.0) if note else cover_frame(sp, th, bg, 3.0)).convert('RGB').save(out.replace('.mp4', '_cover.jpg'), quality=92)
     return out
 
 if __name__ == '__main__':
