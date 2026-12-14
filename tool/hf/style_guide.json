@@ -1,0 +1,15 @@
+{
+  "name": "KANG AI reels v2 (motion)",
+  "canvas": {"w": 1080, "h": 1920, "fps": 30},
+  "colors": {"ground": "#f6f8f5", "navy": "#14233f", "accent": "#f26b3a", "card": "#ffffff", "muted": "#6b7488"},
+  "type": {"font": "Noto Sans CJK KR", "xl": 128, "l": 68, "m": 46, "s": 32, "weights": {"xl": 900, "l": 900, "m": 700, "s": 500}},
+  "safe": {"top": 200, "bottom": 1560, "side": 72},
+  "motion": {
+    "word_in": "y 60->0, scale 0.86->1, opacity 0->1, 0.42s, back.out(1.6), stagger 0.07",
+    "scene_out": "y 0->-80, opacity 1->0, 0.25s, power2.in",
+    "highlight": "orange bar scaleX 0->1 from left, 0.35s, power3.out",
+    "cut_every": "1.5-2.5s, on 120bpm beat grid (0.5s)",
+    "cursor": "power2.inOut moves 0.5s, click = scale 0.85 + ripple"
+  },
+  "rules": ["thumbnail = frame 0 fully composed hook", "accent only on 1 key word per line", "no gold, no dark decorative cards", "save CTA last 2s"]
+}
