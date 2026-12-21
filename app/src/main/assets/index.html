@@ -1646,15 +1646,33 @@ function setStatus(id,msg,isErr){
 
 /* ---------- native bridge ---------- */
 function applyNative(target){
-  const devKey=(state.device==='set')?'cover':state.device;
-  let dims=DEVICES[devKey];
-  // for set mode: apply cover to both (home+lock) — main screen uses the system's crop
-  // for main: wide bitmap
   setStatus('applyStatusNative','배경화면을 준비하는 중…');
   try{
+    if(state.device==='set'){
+      // 세트: 홈(시스템) = 펼친 메인 화면 2184×1968, 잠금 = 커버 화면 1080×2520
+      const seq = target==='both' ? [['home','main'],['lock','cover']]
+                : target==='home' ? [['home','main']]
+                : [['lock','cover']];
+      setStatus('applyStatusNative','폴드8 화면에 적용하는 중…');
+      for(let i=0;i<seq.length;i++){
+        const t=seq[i][0], dm=DEVICES[seq[i][1]];
+        const c=renderExportCanvas(dm.w,dm.h,currentId());
+        const data=c.toDataURL('image/jpeg',0.95);
+        const res=window.AndroidWallpaper.setWallpaper(data,t);
+        let r=res; try{ r=JSON.parse(res); }catch(e){}
+        if(!(r && r.ok)){
+          setStatus('applyStatusNative','적용하지 못했어요: '+((r&&r.error)||res||'알 수 없는 오류'),true);
+          return;
+        }
+      }
+      const msg= target==='both' ? '✅ 홈(메인 화면)과 잠금(커버 화면)에 한 번에 적용했어요!' : target==='lock' ? '✅ 잠금 화면(커버)에 적용했어요!' : '✅ 홈 화면(메인)에 적용했어요!';
+      setStatus('applyStatusNative',msg);
+      return;
+    }
+    const dims=DEVICES[state.device];
+    setStatus('applyStatusNative','폴드8 화면에 적용하는 중…');
     const c=renderExportCanvas(dims.w,dims.h,currentId());
     const data=c.toDataURL('image/jpeg',0.95);
-    setStatus('applyStatusNative','폴드8 화면에 적용하는 중…');
     const res=window.AndroidWallpaper.setWallpaper(data,target);
     let r=res;
     try{ r=JSON.parse(res); }catch(e){}
