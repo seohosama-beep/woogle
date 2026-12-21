@@ -1,0 +1,65 @@
+name: Build KangDalcom APK
+
+on:
+  push:
+    branches: [ main, kangdalcom-wallpaper ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Assemble debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK files
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk "out/강달콤-v1.0.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk out/kangdalcom-v1.0.apk
+          ls -la out
+          ls -la app/build/outputs/apk/debug/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kangdalcom-apk
+          path: out/kangdalcom-v1.0.apk
+          if-no-files-found: error
+
+      - name: Publish GitHub Release v1.0 with APK
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view v1.0 >/dev/null 2>&1; then
+            gh release upload v1.0 "out/강달콤-v1.0.apk" out/kangdalcom-v1.0.apk --clobber
+          else
+            gh release create v1.0 "out/강달콤-v1.0.apk" out/kangdalcom-v1.0.apk \
+              --title "강달콤 v1.0 — KANG DALCOM WALLPAPER" \
+              --notes "강달콤 (KANG DALCOM WALLPAPER) — made by SeohoKang · NO ADS
+
+          Galaxy Z Fold 8 원클릭 배경화면 앱.
+          - 오리지널 배경화면 12종 + 내 사진 불러오기(폴드8 비율 크롭)
+          - 홈 화면 / 잠금 화면 / 홈+잠금 한 번에 적용 (WallpaperManager)
+          - 커버 화면 1080×2520, 메인 화면 2184×1968 최적화
+          - 광고·결제·인터넷 권한 0개"
+          fi
+          gh release view v1.0 --json url,assets --jq '{url:.url, assets:[.assets[].name]}'
